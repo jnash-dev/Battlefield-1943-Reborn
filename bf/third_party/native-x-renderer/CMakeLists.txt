@@ -124,6 +124,7 @@ add_library(native_x_renderer STATIC
     src/christmas_textures.cpp
     src/christmas_ice.cpp
     src/ground_decal.cpp
+    src/coast_sand.cpp
     src/glb.cpp
     src/xmas_boss.cpp
     src/ground_rings.cpp  # D322: rings painted on the ground (CTF return zones)

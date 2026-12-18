@@ -587,24 +587,51 @@ bool Build(const Map& m, const fs::path& out) {
     }
     if (!m.keep_base_objects) {
       // The ground only: the level's placed objects (not its sky, weather, carriers or the carriers' boat holds) and its
-      // grouped man made clutter (StaticModelGroupEntityData: sandbag walls, fences, razor wire; the group's baked
-      // physics goes with it). Its rocks, bushes and trees (rigid, middlegrowth and forest groups) stay: the ground's.
+      // grouped man made clutter. Removing ReferenceObjectData/StaticModelGroupEntityData from LevelData.Objects or
+      // deleting instances causes reason 4 on load (bisected); sinking them preserves all refs/IDs and is engine-safe
+      // (same approach as bf1943_strip_base_objects.py / "Erase Wake ghosts").
+      auto sink_node = [&](Node& n) {
+        Node* tf = Field(n, "Transform");
+        if (!tf || tf->bytes.size() < 64) return false;
+        Tf t = GetTf(n);
+        t[13] += -5000.0;  // position Y (rows right,up,forward,position)
+        SetTf(n, t);
+        return true;
+      };
+      size_t sunk = 0;
       for (Node* i : P.OfType("Entity.ReferenceObjectData")) {
         const std::string bp = BlueprintOf(*i);
         if (bp.find("skydome") == std::string::npos && bp.find("weather/") == std::string::npos &&
-            bp.find("aircraftcarrier") == std::string::npos && bp.find("invisible_boat_wall") == std::string::npos)
-          gone.insert(IdOf(*i));
+            bp.find("aircraftcarrier") == std::string::npos && bp.find("invisible_boat_wall") == std::string::npos) {
+          if (sink_node(*i)) ++sunk;
+        }
       }
-      for (Node* i : P.OfType("StaticModelGroupEntityData")) gone.insert(IdOf(*i));
+      for (Node* i : P.OfType("StaticModelGroupEntityData")) {
+        if (sink_node(*i)) ++sunk;
+      }
+      REXLOG_INFO("BF custom maps: {}: sank {} base object/group instance(s) (keep_base_objects=false)", m.id, sunk);
     }
-    // The ground's own growth and stones, each a group of the level's (with its baked physics): its forest (every tree),
-    // its undergrowth (bushes, ferns, grass tufts) and its rocks.
-    if (!m.keep_base_trees)
-      for (Node* i : P.OfType("ForestEntityData")) gone.insert(IdOf(*i));
-    if (!m.keep_base_bushes)
-      for (Node* i : P.OfType("MiddlegrowthModelGroupEntityData")) gone.insert(IdOf(*i));
-    if (!m.keep_base_rocks)
-      for (Node* i : P.OfType("RigidModelGroupEntityData")) gone.insert(IdOf(*i));
+    // The ground's own growth and stones: sink (not remove) to avoid unresolved refs / reason 4.
+    auto sink_node2 = [&](Node& n) {
+      Node* tf = Field(n, "Transform");
+      if (!tf || tf->bytes.size() < 64) return false;
+      Tf t = GetTf(n);
+      t[13] += -5000.0;
+      SetTf(n, t);
+      return true;
+    };
+    if (!m.keep_base_trees) {
+      size_t n=0; for (Node* i : P.OfType("ForestEntityData")) { if (sink_node2(*i)) ++n; } 
+      if(n) REXLOG_INFO("BF custom maps: {}: sank {} forest group(s)", m.id, n);
+    }
+    if (!m.keep_base_bushes) {
+      size_t n=0; for (Node* i : P.OfType("MiddlegrowthModelGroupEntityData")) { if (sink_node2(*i)) ++n; }
+      if(n) REXLOG_INFO("BF custom maps: {}: sank {} undergrowth group(s)", m.id, n);
+    }
+    if (!m.keep_base_rocks) {
+      size_t n=0; for (Node* i : P.OfType("RigidModelGroupEntityData")) { if (sink_node2(*i)) ++n; }
+      if(n) REXLOG_INFO("BF custom maps: {}: sank {} rock/group instance(s)", m.id, n);
+    }
     if (!m.keep_base_flags) {
       // Its lettered flags (a team's base never changes hands and stays: both teams spawn there), each with its marker,
       // its soldier spawns and the places beside them, its vehicle spawners.
@@ -1012,12 +1039,25 @@ bool Build(const Map& m, const fs::path& out) {
     if (needs.count(b.folder) && b.folder != base_folder) sources.push_back(b.folder);
   std::map<std::string, std::vector<std::string>> material_refs;
   size_t moved_emitters = 0;
+  // Files we re-emit below under the custom level's name. Skip the base-named originals here so the
+  // archive does not contain both names for the same logical resource (duplicate record -> load crash).
+  const std::unordered_set<std::string> reemit = {
+      "levels/" + base_folder + "/shaders.dbx",
+      "levels/" + base_folder + "/emittersystem.dbx",
+      "levels/" + base_folder + "_description.dbx",
+      "levels/" + base_folder + "/animationsoundmap.dbx",
+      "levels/" + base_folder + "/emittertexturealpha.dbx",
+      "levels/" + base_folder + "/emittertexturenormals.dbx",
+      "levels/" + base_folder + "/emittertexturealpha.res",
+      "levels/" + base_folder + "/emittertexturenormals.res",
+  };
   for (const Entry& e : bl->archive.entries) {
     const std::string n = Lower(e.name);
     if (n == base_part) {
       entries.push_back({"levels/" + folder + ".dbx", e.type, WriteDbx(P.roots)});
       continue;
     }
+    if (reemit.count(n)) continue;
     std::vector<uint8_t> b = bl->archive.Bytes(e);
     if (n == "levels/" + base_folder + "/levelreferencedassetsdata.dbx" && !preload.empty()) {
       Partition ra;

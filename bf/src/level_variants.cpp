@@ -199,6 +199,13 @@ bool RedirectLevelOpen(uint8_t* base, uint32_t attributes, LevelOpenRedirect& r)
   const std::string path(reinterpret_cast<const char*>(base + buffer), length);
   std::string lower = Lower(path);
   for (char& c : lower) c = c == '/' ? '\\' : c;
+  {
+    static std::atomic<int> trace{0};
+    if (trace.fetch_add(1) < 400 && (lower.find("terrain-00") != std::string::npos ||
+        lower.find("reduced-level-00") != std::string::npos || lower.find("level-00") != std::string::npos ||
+        lower.find("wake_island_s") != std::string::npos))
+      REXLOG_INFO("BF open trace: {}", path);
+  }
   const size_t at = lower.find("\\levels\\");
   if (at == std::string::npos) return false;
   const size_t start = at + 8;

@@ -48,6 +48,7 @@
 #include "christmas.h"
 #include "christmas_ice.h"  // D602
 #include "ground_decal.h"  // the sand drawing (SetGroundDecal)
+#include "coast_sand.h"    // custom-map coast sand (NXR_COAST_SAND=1)
 #include "christmas_look.h"
 #include "christmas_models.h"
 #include "xmas_boss.h"
@@ -1263,6 +1264,7 @@ ChristmasIce g_ice;  // D602: Wake Island Frozen's ice (christmas_ice.h)
 GroundDecalPass g_ground_decal;  // a drawing in the ground (ground_decal.h): 1943 Reborn's sand drawing
 ChristmasDecorations g_christmas;  // D316: the Christmas event's snowmen and trees (christmas.h)
 GroundRings g_ground_rings;  // D322: the rings painted on the ground (ground_rings.h), after the Christmas pieces
+CoastSand g_coast_sand;  // our custom-map coast's sand, laid on the ground independently of the terrain masks
 bool g_opaque_moment = false;  // the AO's moment exists (the main view found from the draws)
 // The ground's height asked at a point (terrain.h: the camera tour's, the turned shadows' pivot, D205), at the AO's
 // moment; made at its first use.
@@ -4978,6 +4980,23 @@ void ApplyOpaqueEffects() {
       if (twins) g_scene_color->single_stale = g_scene_depth->single_stale = true;
     }
     g_draw->TargetsChanged();
+  }
+  // Our coast's sand: our own mesh laid on the ground, so it covers the custom map's new coastline at any distance.
+  if (g_opaque_moment && CoastSandOn() && g_terrain.valid && g_terrain.partition_count && g_scene_depth->srv) {
+    RendererTime time(&g_phase.effects);
+    const bool twins = g_scene_color->msaa_view != nullptr;
+    MsaaRead(g_scene_color);
+    MsaaRead(g_scene_depth);
+    if (twins) MsaaUp(g_scene_color); else MsaaWrite(g_scene_color);
+    const WorldState world = World();
+    const DrawPath::ShadowMap& shadows = g_draw->shadow_map();
+    const bool fresh = shadows.view && shadows.frame == g_device->frames_presented();
+    if (g_coast_sand.Draw(g_device->device(), g_device->context(), g_terrain, world.hour, world.weather,
+                          fresh ? shadows.view.RawPtr() : nullptr, fresh ? shadows.cascades : nullptr,
+                          twins ? g_scene_color->msaa_view : g_scene_color->view, g_scene_depth->srv)) {
+      if (twins) g_scene_color->single_stale = true;
+      g_draw->TargetsChanged();
+    }
   }
   // D322: the rings painted on the ground (Capture the Flag's return zones; ground_rings.h), into the scene's colour,
   // tested against its depth (read, one sample) so what stands on them covers them; only while the game hands any in.
