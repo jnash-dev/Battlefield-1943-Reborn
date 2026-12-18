@@ -170,7 +170,8 @@ CoastSand::Pass* CoastSand::GetPass(TEXTURE_FORMAT color, TEXTURE_FORMAT depth, 
   blend.SrcBlendAlpha = BLEND_FACTOR_ZERO; blend.DestBlendAlpha = BLEND_FACTOR_ONE; blend.BlendOpAlpha = BLEND_OPERATION_ADD;
   blend.RenderTargetWriteMask = COLOR_MASK_RGB;
   info.pVS = vs_; info.pPS = ps_;
-  ShaderResourceVariableDesc variables[] = {{SHADER_TYPE_PIXEL, "g_sand", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
+  ShaderResourceVariableDesc variables[] = {{SHADER_TYPE_VERTEX, "CoastVerts", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
+                                            {SHADER_TYPE_PIXEL, "g_sand", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
                                             {SHADER_TYPE_PIXEL, "g_sceneDepth", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC}};
   SamplerDesc linear; linear.MinFilter = linear.MagFilter = FILTER_TYPE_LINEAR;
   linear.AddressU = linear.AddressV = TEXTURE_ADDRESS_WRAP;
@@ -210,6 +211,7 @@ bool CoastSand::Draw(IRenderDevice* device, IDeviceContext* context, const Terra
   ITextureView* rtv = color_rtv;
   context->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   context->SetPipelineState(pass->pso);
+  pass->srb->GetVariableByName(SHADER_TYPE_VERTEX, "CoastVerts")->Set(mesh_->GetDefaultView(BUFFER_VIEW_SHADER_RESOURCE));
   pass->srb->GetVariableByName(SHADER_TYPE_PIXEL, "g_sand")->Set(sand_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
   pass->srb->GetVariableByName(SHADER_TYPE_PIXEL, "g_sceneDepth")->Set(depth_srv);
   for (uint32_t p = 0; p < t.partition_count && p < t.partitions.size(); ++p) {
