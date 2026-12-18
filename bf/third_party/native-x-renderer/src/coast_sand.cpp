@@ -27,7 +27,9 @@ using namespace Diligent;
 namespace native_x_renderer {
 namespace {
 bool Enabled() {
-  static const bool on = [] { const char* v = std::getenv("NXR_COAST_SAND"); return v && *v && std::atoi(v) != 0; }();
+  // On by default in the distributable fork: NXR_COAST_SAND=0 is the opt-out. A client with no
+  // data/coast_sand files just gets the warning from Load() and the stock beach.
+  static const bool on = [] { const char* v = std::getenv("NXR_COAST_SAND"); return !v || !*v || std::atoi(v) != 0; }();
   return on;
 }
 std::filesystem::path Folder() {

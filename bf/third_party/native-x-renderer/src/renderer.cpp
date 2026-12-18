@@ -48,7 +48,7 @@
 #include "christmas.h"
 #include "christmas_ice.h"  // D602
 #include "ground_decal.h"  // the sand drawing (SetGroundDecal)
-#include "coast_sand.h"    // custom-map coast sand (NXR_COAST_SAND=1)
+#include "coast_sand.h"    // custom-map coast sand (on by default; NXR_COAST_SAND=0 disables)
 #include "christmas_look.h"
 #include "christmas_models.h"
 #include "xmas_boss.h"
