@@ -82,7 +82,7 @@ void main() {
   // As the ring pass: only where nothing stands in front of the paint.
   float scene = 0.1 / max(texelFetch(g_sceneDepth, ivec2(gl_FragCoord.xy), 0).r, 1e-7);
   float here = 0.1 / max(gl_FragCoord.z, 1e-7);
-  bool covered = scene < here - 0.35;
+  bool covered = scene < here - 0.12;  // tighter: undergrowth cards must not show over the sand
   vec3 sand = texture(g_sand, v_uv).rgb;
   vec3 lit = sand * max(k_light.rgb, vec3(0.25));
   float a = clamp(v_alpha, 0.0, 1.0) * k_light.a;
