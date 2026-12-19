@@ -117,7 +117,7 @@ void main() {
   float here = 0.1 / max(gl_FragCoord.z, 1e-7);
   // Grass/undergrowth cards stand up to ~1 m over the terrain: paint over them.
   // Taller things (players, vehicles, rocks) still hide the sand.
-  bool covered = scene < here - 1.20;
+  bool covered = scene < here - 3.00;
   // sand.bin's left half is shore sand, right half is the lighter inland band.
   vec3 shore = texture(g_sand, vec2(v_uv.x * 0.5, v_uv.y)).rgb;
   vec3 light = texture(g_sand, vec2(0.5 + v_uv.x * 0.5, v_uv.y)).rgb;

@@ -6955,6 +6955,15 @@ void ApplyFog() {
     g_fog_in.rooms = g_night_rooms_frame.data();
     g_fog_in.room_count = uint32_t(g_night_rooms_frame.size());
   }
+  // Custom-map coast: the game's undergrowth is drawn after the AO moment, so
+  // lay the sand once more here, over the whole scene, to hide those cards.
+  if (dome && g_opaque_moment && CoastSandOn() && g_terrain.valid && g_terrain.partition_count &&
+      g_scene_color->view && g_scene_depth->srv) {
+    const WorldState late_world = World();
+    if (g_coast_sand.Draw(g_device->device(), g_device->context(), g_terrain, late_world.hour, late_world.weather,
+                          nullptr, nullptr, g_scene_color->view, g_scene_depth->srv))
+      g_draw->TargetsChanged();
+  }
   const bool drawn = !AbOff("fog") && Timed(g_fog_in.fog_ref ? SectionTimers::kFogRef : SectionTimers::kFog, [&] { return g_own_sky.Fog(g_device->context(), g_fog_in); });
   // D426: the Christmas boss's see-through effects (spray, foam, the storm's wisps, lightning's glow), over the sea and
   // its fog (the sea, drawn after the boss's solid parts, would cover them before). Only at the sky dome's moment: at
