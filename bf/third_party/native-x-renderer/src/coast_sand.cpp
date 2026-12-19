@@ -63,6 +63,7 @@ constexpr const char* kVS = R"GLSL(
 layout(std430, set = 0, binding = 1) readonly buffer CoastVerts { vec4 g_v[]; };
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out float v_alpha;
+layout(location = 2) out float v_band;
 void main() {
   uint i = uint(gl_VertexIndex) * 2u;
   vec4 a = g_v[i], b = g_v[i + 1u];
@@ -72,6 +73,7 @@ void main() {
   gl_Position = clip;
   v_uv = vec2(a.w, b.x);
   v_alpha = b.y;
+  v_band = b.z;
 }
 )GLSL";
 constexpr const char* kPS = R"GLSL(
@@ -79,13 +81,17 @@ layout(set = 0, binding = 2) uniform sampler2D g_sand;
 layout(set = 0, binding = 3) uniform sampler2D g_sceneDepth;
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in float v_alpha;
+layout(location = 2) in float v_band;
 layout(location = 0) out vec4 o_color;
 void main() {
   // As the ring pass: only where nothing stands in front of the paint.
   float scene = 0.1 / max(texelFetch(g_sceneDepth, ivec2(gl_FragCoord.xy), 0).r, 1e-7);
   float here = 0.1 / max(gl_FragCoord.z, 1e-7);
   bool covered = scene < here - 0.12;  // tighter: undergrowth cards must not show over the sand
-  vec3 sand = texture(g_sand, v_uv).rgb;
+  // sand.bin's left half is shore sand, right half is the lighter inland band.
+  vec3 shore = texture(g_sand, vec2(v_uv.x * 0.5, v_uv.y)).rgb;
+  vec3 light = texture(g_sand, vec2(0.5 + v_uv.x * 0.5, v_uv.y)).rgb;
+  vec3 sand = mix(shore, light, clamp(v_band, 0.0, 1.0));
   vec3 lit = sand * max(k_light.rgb, vec3(0.25));
   float a = clamp(v_alpha, 0.0, 1.0) * k_light.a;
   if (covered) discard;
@@ -118,7 +124,7 @@ bool CoastSand::Start(IRenderDevice* device) {
   }
   return ready_;
 }
-bool CoastSand::Load(IRenderDevice* device) {
+bool CoastSand::Load(IRenderDevice* device, IDeviceContext* context) {
   if (mesh_ && sand_) return true;
   const auto folder = Folder();
   const auto mb = Read(folder / "mesh.bin"), sb = Read(folder / "sand.bin");
@@ -127,12 +133,13 @@ bool CoastSand::Load(IRenderDevice* device) {
     if (!said) { said = true; REXLOG_WARN("[native_x_renderer] coast sand: mesh.bin / sand.bin missing in {}", folder.string()); }
     return false;
   }
-  const uint32_t count = uint32_t(mb.size() / (6 * sizeof(float)));
+  // 8 floats per vertex: x, y, z, u, v, alpha, light-band weight, spare.
+  const uint32_t count = uint32_t(mb.size() / (8 * sizeof(float)));
   std::vector<float> all;
+  all.reserve(size_t(mb.size()));
   for (uint32_t i = 0; i < count; ++i) {
-    const float* p = reinterpret_cast<const float*>(mb.data()) + size_t(i) * 6;
-    const float q[8] = {p[0], p[1], p[2], p[3], p[4], p[5], 0, 0};
-    all.insert(all.end(), q, q + 8);
+    const float* p = reinterpret_cast<const float*>(mb.data()) + size_t(i) * 8;
+    all.insert(all.end(), p, p + 8);
   }
   BufferDesc b; b.Name = "NativeXRenderer coast sand mesh"; b.Usage = USAGE_IMMUTABLE;
   b.BindFlags = BIND_SHADER_RESOURCE; b.Mode = BUFFER_MODE_STRUCTURED;
@@ -141,11 +148,19 @@ bool CoastSand::Load(IRenderDevice* device) {
   device->CreateBuffer(b, &data, &mesh_);
   TextureDesc td; td.Name = "NativeXRenderer coast sand texture"; td.Type = RESOURCE_DIM_TEX_2D;
   td.Width = 256; td.Height = 256; td.Format = TEX_FORMAT_RGBA8_UNORM;
-  td.Usage = USAGE_IMMUTABLE; td.BindFlags = BIND_SHADER_RESOURCE;
-  TextureSubResData sub(sb.data(), uint64_t(256) * 4); TextureData init{&sub, 1};
-  device->CreateTexture(td, &init, &sand_);
-  vertices_ = count;
+  // Full chain, uploaded at level 0 then generated: no subresource-count failure.
+  td.MipLevels = 0; td.MiscFlags = MISC_TEXTURE_FLAG_GENERATE_MIPS;
+  td.Usage = USAGE_DEFAULT; td.BindFlags = BIND_SHADER_RESOURCE | BIND_RENDER_TARGET;
+  device->CreateTexture(td, nullptr, &sand_);
   if (!mesh_ || !sand_) return false;
+  {
+    Box box; box.MaxX = 256; box.MaxY = 256;
+    TextureSubResData sub; sub.pData = sb.data(); sub.Stride = uint64_t(256) * 4;
+    context->UpdateTexture(sand_, 0, 0, box, sub, RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                           RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    context->GenerateMips(sand_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  }
+  vertices_ = count;
   REXLOG_INFO("[native_x_renderer] coast sand: {} triangles from {}", vertices_ / 3, folder.string());
   return true;
 }
@@ -175,7 +190,8 @@ CoastSand::Pass* CoastSand::GetPass(TEXTURE_FORMAT color, TEXTURE_FORMAT depth, 
   ShaderResourceVariableDesc variables[] = {{SHADER_TYPE_VERTEX, "CoastVerts", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
                                             {SHADER_TYPE_PIXEL, "g_sand", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
                                             {SHADER_TYPE_PIXEL, "g_sceneDepth", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC}};
-  SamplerDesc linear; linear.MinFilter = linear.MagFilter = FILTER_TYPE_LINEAR;
+  SamplerDesc linear; linear.MinFilter = FILTER_TYPE_ANISOTROPIC; linear.MagFilter = FILTER_TYPE_LINEAR;
+  linear.MaxAnisotropy = 8;  // mipped sand at a grazing angle: no moire stripes
   linear.AddressU = linear.AddressV = TEXTURE_ADDRESS_WRAP;
   SamplerDesc point; point.MinFilter = point.MagFilter = FILTER_TYPE_POINT;
   point.AddressU = point.AddressV = TEXTURE_ADDRESS_CLAMP;
@@ -195,7 +211,7 @@ CoastSand::Pass* CoastSand::GetPass(TEXTURE_FORMAT color, TEXTURE_FORMAT depth, 
 bool CoastSand::Draw(IRenderDevice* device, IDeviceContext* context, const TerrainFrame& t, double hour, float weather,
                      ITextureView* shadow, const float cascades[3][3][4], ITextureView* color_rtv, ITextureView* depth_srv) {
   if (!Enabled() || !device || !context || !color_rtv || !depth_srv || !t.valid || !t.partition_count) return false;
-  if (!Start(device) || !Load(device)) return false;
+  if (!Start(device) || !Load(device, context)) return false;
   ITexture* color = color_rtv->GetTexture();
   Pass* pass = GetPass(color_rtv->GetDesc().Format, depth_srv->GetDesc().Format,
                        TEX_FORMAT_UNKNOWN == TEX_FORMAT_UNKNOWN ? uint8_t(COMPARISON_FUNC_ALWAYS) : uint8_t(COMPARISON_FUNC_ALWAYS),

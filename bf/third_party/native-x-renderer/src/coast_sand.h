@@ -27,7 +27,7 @@ class CoastSand {
     Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> srb;
   };
   bool Start(Diligent::IRenderDevice* device);
-  bool Load(Diligent::IRenderDevice* device);
+  bool Load(Diligent::IRenderDevice* device, Diligent::IDeviceContext* context);
   Pass* GetPass(Diligent::TEXTURE_FORMAT color, Diligent::TEXTURE_FORMAT depth, uint8_t depth_func, uint32_t samples);
   bool tried_ = false, ready_ = false;
   Diligent::IRenderDevice* device_ = nullptr;
