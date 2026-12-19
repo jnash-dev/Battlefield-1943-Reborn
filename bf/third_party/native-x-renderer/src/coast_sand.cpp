@@ -50,6 +50,8 @@ struct Constants {
   float wvp[4][4];
   float ndc_scale[4], ndc_offset[4];
   float light[4];
+  // The frame's terrain heightfield, so vertices sit on the ground as drawn.
+  float tscale[4], toffset[4], tuv[4], theight[4];
 };
 constexpr const char* kCommon = R"GLSL(
 #version 450
@@ -57,16 +59,42 @@ layout(std140, set = 0, binding = 0) uniform SandConstants {
   vec4 k_wvp[4];
   vec4 k_ndc_scale, k_ndc_offset;
   vec4 k_light;
+  vec4 k_tscale, k_toffset, k_tuv, k_theight;
 };
 )GLSL";
 constexpr const char* kVS = R"GLSL(
 layout(std430, set = 0, binding = 1) readonly buffer CoastVerts { vec4 g_v[]; };
+layout(set = 0, binding = 4) uniform sampler2DArray g_height;
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out float v_alpha;
 layout(location = 2) out float v_band;
+float Texel(ivec2 p) {
+  int n = max(int(k_theight.y), 1);
+  p = clamp(p, ivec2(0), ivec2(n - 1));
+  float h = texelFetch(g_height, ivec3(p, 0), 0).r;
+  if (k_theight.x == 1.0) return float(packHalf2x16(vec2(h, 0.0)) & 0xFFFFu) / 65535.0;
+  if (k_theight.x == 2.0) {
+    float b = round(h * 32767.0);
+    return (b < 0.0 ? b + 65536.0 : b) / 65535.0;
+  }
+  return h;
+}
+float Height(vec2 xz) {
+  vec2 g = (xz - k_toffset.xz) / k_tscale.xz;
+  vec2 t = (g * k_tuv.xy + k_tuv.zw) * k_theight.y - 0.5;
+  ivec2 i = ivec2(floor(t));
+  vec2 f = t - vec2(i);
+  float a = mix(Texel(i), Texel(i + ivec2(1, 0)), f.x);
+  float b = mix(Texel(i + ivec2(0, 1)), Texel(i + ivec2(1, 1)), f.x);
+  return mix(a, b, f.y) * k_tscale.y + k_toffset.y;
+}
 void main() {
   uint i = uint(gl_VertexIndex) * 2u;
   vec4 a = g_v[i], b = g_v[i + 1u];
+  // Lay the mesh on the ground the game draws, not on the heightfield file's
+  // heights (which the terrain renders up to 0.6 m above).
+  // 0.25 m clears terrain curvature between the 4 m vertices without visibly floating.
+  if (k_theight.w > 0.5) a.y = Height(a.xz) + 0.25;
   vec4 p = vec4(a.xyz, 1.0);
   vec4 clip = vec4(dot(k_wvp[0], p), dot(k_wvp[1], p), dot(k_wvp[2], p), dot(k_wvp[3], p));
   clip.xyz = clip.xyz * k_ndc_scale.xyz + k_ndc_offset.xyz * clip.w;
@@ -87,7 +115,7 @@ void main() {
   // As the ring pass: only where nothing stands in front of the paint.
   float scene = 0.1 / max(texelFetch(g_sceneDepth, ivec2(gl_FragCoord.xy), 0).r, 1e-7);
   float here = 0.1 / max(gl_FragCoord.z, 1e-7);
-  bool covered = scene < here - 0.12;  // tighter: undergrowth cards must not show over the sand
+  bool covered = scene < here - 0.25;  // mesh rides the drawn terrain; only real occluders hide it
   // sand.bin's left half is shore sand, right half is the lighter inland band.
   vec3 shore = texture(g_sand, vec2(v_uv.x * 0.5, v_uv.y)).rgb;
   vec3 light = texture(g_sand, vec2(0.5 + v_uv.x * 0.5, v_uv.y)).rgb;
@@ -188,6 +216,7 @@ CoastSand::Pass* CoastSand::GetPass(TEXTURE_FORMAT color, TEXTURE_FORMAT depth, 
   blend.RenderTargetWriteMask = COLOR_MASK_RGB;
   info.pVS = vs_; info.pPS = ps_;
   ShaderResourceVariableDesc variables[] = {{SHADER_TYPE_VERTEX, "CoastVerts", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
+                                            {SHADER_TYPE_VERTEX, "g_height", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
                                             {SHADER_TYPE_PIXEL, "g_sand", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
                                             {SHADER_TYPE_PIXEL, "g_sceneDepth", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC}};
   SamplerDesc linear; linear.MinFilter = FILTER_TYPE_ANISOTROPIC; linear.MagFilter = FILTER_TYPE_LINEAR;
@@ -195,7 +224,11 @@ CoastSand::Pass* CoastSand::GetPass(TEXTURE_FORMAT color, TEXTURE_FORMAT depth, 
   linear.AddressU = linear.AddressV = TEXTURE_ADDRESS_WRAP;
   SamplerDesc point; point.MinFilter = point.MagFilter = FILTER_TYPE_POINT;
   point.AddressU = point.AddressV = TEXTURE_ADDRESS_CLAMP;
-  ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "g_sand", linear}, {SHADER_TYPE_PIXEL, "g_sceneDepth", point}};
+  SamplerDesc height_point; height_point.MinFilter = height_point.MagFilter = FILTER_TYPE_POINT;
+  height_point.AddressU = height_point.AddressV = height_point.AddressW = TEXTURE_ADDRESS_CLAMP;
+  ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "g_sand", linear},
+                                     {SHADER_TYPE_PIXEL, "g_sceneDepth", point},
+                                     {SHADER_TYPE_VERTEX, "g_height", height_point}};
   info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
   info.PSODesc.ResourceLayout.Variables = variables;
   info.PSODesc.ResourceLayout.NumVariables = uint32_t(std::size(variables));
@@ -210,7 +243,8 @@ CoastSand::Pass* CoastSand::GetPass(TEXTURE_FORMAT color, TEXTURE_FORMAT depth, 
 }
 bool CoastSand::Draw(IRenderDevice* device, IDeviceContext* context, const TerrainFrame& t, double hour, float weather,
                      ITextureView* shadow, const float cascades[3][3][4], ITextureView* color_rtv, ITextureView* depth_srv) {
-  if (!Enabled() || !device || !context || !color_rtv || !depth_srv || !t.valid || !t.partition_count) return false;
+  if (!Enabled() || !device || !context || !color_rtv || !depth_srv || !t.valid || !t.partition_count || !t.height)
+    return false;
   if (!Start(device) || !Load(device, context)) return false;
   ITexture* color = color_rtv->GetTexture();
   Pass* pass = GetPass(color_rtv->GetDesc().Format, depth_srv->GetDesc().Format,
@@ -226,12 +260,20 @@ bool CoastSand::Draw(IRenderDevice* device, IDeviceContext* context, const Terra
     k.light[i] = key * sun * 1.8f + sky * 0.9f;
   }
   k.light[3] = 1.0f;
+  std::memcpy(k.tscale, t.scale, sizeof(k.tscale));
+  std::memcpy(k.toffset, t.offset, sizeof(k.toffset));
+  std::memcpy(k.tuv, t.uv, sizeof(k.tuv));
+  const TEXTURE_FORMAT f = t.height->GetDesc().Format;
+  k.theight[0] = !t.height_unorm ? 0.0f : f == TEX_FORMAT_R16_FLOAT ? 1.0f : f == TEX_FORMAT_R16_SNORM ? 2.0f : 0.0f;
+  k.theight[1] = float(std::max(t.height_size, 1u));
+  k.theight[3] = 1.0f;
   ITextureView* rtv = color_rtv;
   context->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   context->SetPipelineState(pass->pso);
   pass->srb->GetVariableByName(SHADER_TYPE_VERTEX, "CoastVerts")->Set(mesh_->GetDefaultView(BUFFER_VIEW_SHADER_RESOURCE));
   pass->srb->GetVariableByName(SHADER_TYPE_PIXEL, "g_sand")->Set(sand_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
   pass->srb->GetVariableByName(SHADER_TYPE_PIXEL, "g_sceneDepth")->Set(depth_srv);
+  pass->srb->GetVariableByName(SHADER_TYPE_VERTEX, "g_height")->Set(t.height.RawPtr());
   for (uint32_t p = 0; p < t.partition_count && p < t.partitions.size(); ++p) {
     const TerrainFrame::Partition& part = t.partitions[p];
     std::memcpy(k.wvp, part.wvp, sizeof(k.wvp));
