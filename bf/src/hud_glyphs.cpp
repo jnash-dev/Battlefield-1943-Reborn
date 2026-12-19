@@ -388,8 +388,18 @@ std::vector<uint32_t> PromptSeats() {
 // 29 Nov 2026: on NativeXRenderer's worker (TexturePatchVariant not 0) the prompts of the seat the variant names, made
 // ahead; nothing logged, the flags' atlas left to the renderer's thread. The pictures are chosen under the lock and
 // drawn after it, so the worker's HD drawing never holds up the pad hook's check (HudGlyphsTick) or another patch.
+REXCVAR_DEFINE_BOOL(bf_coast_hide_undergrowth, true, "BF1943",
+                    "Hide the procedural undergrowth atlas on custom-map beaches");
+
 bool Patch(uint32_t width, uint32_t height, const uint8_t* guest, std::vector<uint8_t>& rgba, bool again,
            uint32_t scale, const uint8_t* hd_base) {
+  // Textures/Undergrowth/UG_Set_01: the grass tufts, weeds and bamboo cards.
+  // Making it fully transparent removes the foliage the coast pass cannot cover.
+  if (REXCVAR_GET(bf_coast_hide_undergrowth) && scale == 1 && !hd_base && width == 256 && height == 256 && guest &&
+      Fnv(guest, size_t(width) * height * 4) == 0xdc962679db15e48cull) {
+    rgba.assign(size_t(width) * height * 4, 0);
+    return true;
+  }
   const bool hd = scale > 1 && hd_base;
   const int s = hd ? int(scale) : 1;
   auto start = [&](const Atlas& a) {  // the picture the prompts are drawn into
