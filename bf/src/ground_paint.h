@@ -42,7 +42,7 @@ struct Result {
 // Dirt lays the level's dirt yard layer (sand where it has none) and takes masked grass away; grass the other way. A
 // 16 m patch whose shader mix lacks the layer takes the level's mix with it added. Coral Sea: dirt takes its grass away.
 Result Paint(std::vector<uint8_t>& atlas, std::vector<uint8_t>& visual, const std::vector<maps::GroundPaint>& paint,
-             double x0, double z0, double x1, double z1);
+             double x0, double z0, double x1, double z1, const std::string& base_level = std::string());
 
 // Trails as road decals: the masks are drawn only near the camera (about 110 m); the levels' own roads seen from
 // afar are decals. Visual.res starts with them: a word, the record count, then records (shader, its Z only shader, ug

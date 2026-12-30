@@ -169,21 +169,22 @@ bool ShapeSummaries(std::vector<uint8_t>& b, const std::vector<uint16_t>& before
     for (int c = 0; c < side; ++c)
       if (after[r * W + c] != before[r * W + c]) r0 = std::min(r0, r), r1 = std::max(r1, r), c0 = std::min(c0, c), c1 = std::max(c1, c);
   if (r1 < 0) return true;
-  auto change = [&](int r, int c) { return int(after[r * W + c]) - int(before[r * W + c]); };
-  // Sums of the change over boxes (a summed area table of the changed square).
-  const int H = r1 - r0 + 1, Wd = c1 - c0 + 1;
-  std::vector<int64_t> sat(size_t(H + 1) * (Wd + 1), 0);
-  for (int r = 0; r < H; ++r)
-    for (int c = 0; c < Wd; ++c)
-      sat[size_t(r + 1) * (Wd + 1) + c + 1] = change(r0 + r, c0 + c) + sat[size_t(r) * (Wd + 1) + c + 1] +
-                                               sat[size_t(r + 1) * (Wd + 1) + c] - sat[size_t(r) * (Wd + 1) + c];
-  auto box_sum = [&](int ra, int rb, int ca, int cb) -> int64_t {  // inclusive, in the heightfield's cells
-    ra = std::max(ra, r0) - r0, rb = std::min(rb, r1) - r0, ca = std::max(ca, c0) - c0, cb = std::min(cb, c1) - c0;
+  // Sums of the 'after' heights over the whole field (a summed area table) so each coarse sample becomes the mean of
+  // the actual shaped heights, and each patch bound becomes their actual min/max. (A delta-from-the-old-bound form was
+  // wrong for a whole-heightmap replace: a patch whose every cell dropped kept its old high bound whenever one cell
+  // dropped less than the rest, leaving the terrain collision above the lowered ground.)
+  std::vector<int64_t> sat(size_t(side + 1) * (side + 1), 0);
+  for (int r = 0; r < side; ++r)
+    for (int c = 0; c < side; ++c)
+      sat[size_t(r + 1) * (side + 1) + c + 1] = int64_t(after[r * W + c]) + sat[size_t(r) * (side + 1) + c + 1] +
+                                                sat[size_t(r + 1) * (side + 1) + c] - sat[size_t(r) * (side + 1) + c];
+  auto box_sum = [&](int ra, int rb, int ca, int cb) -> int64_t {  // inclusive
+    ra = std::max(0, ra), rb = std::min(side - 1, rb), ca = std::max(0, ca), cb = std::min(side - 1, cb);
     if (ra > rb || ca > cb) return 0;
-    return sat[size_t(rb + 1) * (Wd + 1) + cb + 1] - sat[size_t(ra) * (Wd + 1) + cb + 1] -
-           sat[size_t(rb + 1) * (Wd + 1) + ca] + sat[size_t(ra) * (Wd + 1) + ca];
+    return sat[size_t(rb + 1) * (side + 1) + cb + 1] - sat[size_t(ra) * (side + 1) + cb + 1] -
+           sat[size_t(rb + 1) * (side + 1) + ca] + sat[size_t(ra) * (side + 1) + ca];
   };
-  // The coarse heights: each sample moves by the change's mean over its own square.
+  // The coarse heights: the mean of the actual shaped heights over each sample's square.
   size_t at = coarse_at;
   for (int n : kCoarse) {
     const int step = side / (n - 1), half = step / 2;
@@ -193,11 +194,11 @@ bool ShapeSummaries(std::vector<uint8_t>& b, const std::vector<uint16_t>& before
         const int ca = std::max(0, i * step - half), cb = std::min(side - 1, i * step + half);
         if (rb < r0 || ra > r1 || cb < c0 || ca > c1) continue;
         const double mean = double(box_sum(ra, rb, ca, cb)) / (double(rb - ra + 1) * (cb - ca + 1));
-        if (mean != 0) put(at, get(at) + mean);
+        put(at, mean);
       }
   }
-  // The patches: the smallest level's lowest and highest move by the change's lowest and highest over the patch (and
-  // its edge's neighbours); each level above holds its children's again.
+  // The patches: the actual lowest and highest shaped heights over the patch (and its edge's neighbours); each level
+  // above holds its children's again.
   const int cells = side >> (kPatchLevels - 1);
   const size_t last_level = (patch_count - (size_t(1) << (2 * (kPatchLevels - 1))));
   const int pn = 1 << (kPatchLevels - 1);
@@ -206,12 +207,15 @@ bool ShapeSummaries(std::vector<uint8_t>& b, const std::vector<uint16_t>& before
       const int ra = std::max(0, pj * cells - 1), rb = std::min(side - 1, pj * cells + cells);
       const int ca = std::max(0, pi * cells - 1), cb = std::min(side - 1, pi * cells + cells);
       if (rb < r0 || ra > r1 || cb < c0 || ca > c1) continue;
-      int lo = 0, hi = 0;
+      int lo = 65535, hi = 0;
       for (int r = std::max(ra, r0); r <= std::min(rb, r1); ++r)
-        for (int c = std::max(ca, c0); c <= std::min(cb, c1); ++c) lo = std::min(lo, change(r, c)), hi = std::max(hi, change(r, c));
-      if (lo == 0 && hi == 0) continue;
+        for (int c = std::max(ca, c0); c <= std::min(cb, c1); ++c) {
+          const int v = int(after[size_t(r) * W + c]);
+          lo = std::min(lo, v); hi = std::max(hi, v);
+        }
+      if (lo > hi) continue;
       const size_t p = patches_at + (last_level + size_t(pj) * pn + pi) * 4;
-      put(p, get(p) + lo), put(p + 2, get(p + 2) + hi);
+      put(p, lo), put(p + 2, hi);
     }
   for (int k = kPatchLevels - 2; k >= 0; --k) {
     const int n = 1 << k;

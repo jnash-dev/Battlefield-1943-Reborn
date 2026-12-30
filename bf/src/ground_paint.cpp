@@ -170,7 +170,8 @@ void SetSlot(std::vector<uint8_t>& v, size_t start, int j, int q, int t) {
 // set that fits the patches best (for each mix used by 3 or more patches, its masked count against the most slots any
 // of its patches fills). Wake and Guadalcanal: sand, dirt yard, concrete; Iwo Jima: grass, sand, dirt yard; Coral Sea:
 // grass, sand.
-bool ReadMixes(const std::vector<uint8_t>& visual, size_t start, Mixes& m, std::string& why) {
+bool ReadMixes(const std::vector<uint8_t>& visual, size_t start, Mixes& m, std::string& why,
+               const std::string& base_level = std::string()) {
   static const std::string kKey = "PatchMaskShaders/";
   for (size_t at = 0; at < start;) {
     const auto hit = std::search(visual.begin() + long(at), visual.begin() + long(start), kKey.begin(), kKey.end());
@@ -195,7 +196,21 @@ bool ReadMixes(const std::vector<uint8_t>& visual, size_t start, Mixes& m, std::
     ++count[k], most[k] = std::max(most[k], filled);
   }
   const int candidates[] = {kGrass, kCliffs, kDestr, kSeaFloor, kSand, kDirtYard};
-  int best_bad = 1 << 30, best_n = 99, best = 0;
+  // The GPU's masked-layer set is a property of the level's shader resources, not of how many
+  // slots the current cache happens to fill. Inferring it from slot occupancy flips once we
+  // write our own masks (the slot-inference trap): fix it per base level instead. Verified
+  // against vanilla Wake's Visual.res: masked = {sand, dirt yard, concrete}
+  // (unmasked = {grass, cliffs, destr, seafloor}), slots in mix-name order from s0.
+  const std::string low = [&] { std::string s = base_level; for (char& c : s) c = char(std::tolower((unsigned char)c)); return s; }();
+  int fixed_unmasked = -1;
+  if (low == "wake_island_s" || low == "guadal_canal") fixed_unmasked = (1 << kGrass) | (1 << kCliffs) | (1 << kDestr) | (1 << kSeaFloor);
+  else if (low == "iwo_jima_s") fixed_unmasked = (1 << kCliffs) | (1 << kConc) | (1 << kDestr) | (1 << kSeaFloor);
+  else if (low == "coral_sea") fixed_unmasked = (1 << kCliffs) | (1 << kDirtYard) | (1 << kConc) | (1 << kDestr);
+  int best = 0;
+  if (fixed_unmasked >= 0) {
+    for (int c = 0; c < 6; ++c) if (fixed_unmasked & (1 << candidates[c])) best |= 1 << c;
+  } else {
+  int best_bad = 1 << 30, best_n = 99;
   for (int bits = 0; bits < 64; ++bits) {
     int bad = 0, n = 0;
     for (int c = 0; c < 6; ++c) n += bits >> c & 1;
@@ -210,6 +225,7 @@ bool ReadMixes(const std::vector<uint8_t>& visual, size_t start, Mixes& m, std::
       bad += std::abs(std::min(masked, 4) - most[k]);
     }
     if (bad < best_bad || (bad == best_bad && n < best_n)) best_bad = bad, best_n = n, best = bits;
+  }
   }
   for (const auto& ls : m.layers) {
     std::vector<int> masked;
@@ -232,7 +248,7 @@ int SlotOf(const Mixes& m, int mix, int layer) {
 }  // namespace
 
 Result Paint(std::vector<uint8_t>& atlas_file, std::vector<uint8_t>& visual, const std::vector<maps::GroundPaint>& paint,
-             double x0, double z0, double x1, double z1) {
+             double x0, double z0, double x1, double z1, const std::string& base_level = std::string()) {
   Result r;
   if (paint.empty()) return r.ok = true, r;
   if (!(x1 > x0) || !(z1 > z0)) return r.why = "the ground's box is empty", r;
@@ -242,7 +258,7 @@ Result Paint(std::vector<uint8_t>& atlas_file, std::vector<uint8_t>& visual, con
   Atlas at;
   if (!at.Load(atlas_file) || rows * kTile > at.h) return r.why = "the ground's mask atlas is not as decoded", r;
   Mixes mx;
-  if (!ReadMixes(visual, start, mx, r.why)) return r;
+  if (!ReadMixes(visual, start, mx, r.why, base_level)) return r;
   int tiles = kCols * rows;
   auto mix_of = [&](int j) -> uint8_t& { return visual[mx.map + size_t(j)]; };
 
