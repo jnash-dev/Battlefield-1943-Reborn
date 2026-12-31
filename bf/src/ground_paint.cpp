@@ -762,6 +762,7 @@ void DecodeMatRow(const uint8_t* q, size_t n, uint8_t out[256]) {
   }
   while (w < 256) out[w++] = 0;
 }
+// Canonical (minimal) run encoding of 256 material cells; vanilla rows use it exactly.
 size_t EncodeMatRow(const uint8_t row[256], uint8_t out[512]) {
   size_t o = 0;
   for (int i = 0; i < 256;) {
@@ -769,47 +770,10 @@ size_t EncodeMatRow(const uint8_t row[256], uint8_t out[512]) {
     while (j < 256 && row[j] == row[i]) ++j;
     const int L = j - i;
     out[o++] = row[i];
-    if (L >= 2) out[o++] = uint8_t(row[i]), out[o++] = uint8_t((L - 1) & 0xFF);
+    if (L >= 2) out[o++] = row[i], out[o++] = uint8_t((L - 1) & 0xFF);
     i = j;
   }
   return o;
-}
-// Shrink a row to `target` encoded bytes by merging adjacent cells, keeping cells marked in `keep`.
-bool FitMatRow(uint8_t row[256], size_t target, const bool keep[512], uint8_t out[512]) {
-  uint8_t best[256], enc[512];
-  size_t best_n = EncodeMatRow(row, enc);
-  if (best_n <= target) {
-    std::memcpy(out, enc, best_n);
-    std::memset(out + best_n, 0, target - best_n);
-    return true;
-  }
-  std::memcpy(best, row, 256);
-  for (int step = 0; step < 512; ++step) {
-    int bi = -1, bj = -1;
-    size_t bn = best_n;
-    for (int i = 0; i < 255; ++i) {
-      if (best[i] == best[i + 1]) continue;
-      for (int src = i, dst = i + 1;; std::swap(src, dst)) {
-        if (keep[2 * dst] && !keep[2 * src]) { if (src == i + 1) break; continue; }
-        if (keep[2 * dst + 1] && !keep[2 * src + 1]) { if (src == i + 1) break; continue; }
-        uint8_t r[256], e[512];
-        std::memcpy(r, best, 256);
-        r[dst] = r[src];
-        const size_t n = EncodeMatRow(r, e);
-        if (n < bn) { bn = n, bi = src, bj = dst; }
-        if (src == i + 1) break;
-      }
-      if (bn <= target) break;
-    }
-    if (bi < 0 || bj < 0 || bn >= best_n) break;
-    best[bj] = best[bi], best_n = bn;
-    if (best_n <= target) break;
-  }
-  if (best_n > target) return false;
-  EncodeMatRow(best, enc);
-  std::memcpy(out, enc, best_n);
-  std::memset(out + best_n, 0, target - best_n);
-  return true;
 }
 
 }  // namespace
@@ -830,7 +794,9 @@ Result CoastSand(std::vector<uint8_t>& visual, std::vector<uint8_t>& material, c
     if (mx.layers[k][0] == kSand) {
       if (base_mix < 0 || mx.layers[k].size() > mx.layers[size_t(base_mix)].size()) base_mix = int(k);
     } else if (SlotOf(mx, int(k), kSand) == 0) {
-      if (mask_mix < 0 || mx.layers[k].size() < mx.layers[size_t(mask_mix)].size()) mask_mix = int(k);
+      // Keep every layer the land already had (grass, cliffs, destr), so the feather band
+      // blends sand into the level's grass instead of downgrading the terrain to a bare mix.
+      if (mask_mix < 0 || mx.layers[k].size() > mx.layers[size_t(mask_mix)].size()) mask_mix = int(k);
     }
   }
   if (base_mix < 0 || mask_mix < 0) return r.why = "no sand mixes in this level", r;
@@ -852,13 +818,13 @@ Result CoastSand(std::vector<uint8_t>& visual, std::vector<uint8_t>& material, c
     for (int px = 0; px < kSide; ++px) {
       const double y = height_m(x0 + (px + 0.5) * bw, z0 + (pz + 0.5) * bd);
       const int j = pz * kSide + px;
-      if (y >= water - 2.5 && y <= water + 1.0) {
-        // Only at the waterline (no grass to feather into, and masks stop ~110 m from the
-        // camera) use a sand-base mix so the beach is sand at every distance.
+      if (y >= water - 2.5 && y <= water + 0.5) {
+        // Waterline only (mostly under the sea surface): a sand-base mix keeps the beach
+        // visible at any distance without a wide band of hard 16 m sand squares.
         mmap[j] = uint8_t(base_mix), ++base_patches;
-      } else if (y > water + 1.0 && y <= water + 40.0 && SlotOf(mx, mmap[j], kSand) >= 0) {
-        // Inland from the shore: a sand-masked mix, so the paint dabs' feathered mask
-        // blends sand into the level's grass at 1 m resolution (vanilla's coastline system).
+      } else if (y > water + 0.5 && y <= water + 60.0 && SlotOf(mx, mmap[j], kSand) >= 0) {
+        // Inland: the full-layer sand-masked mix, so the paint dabs' 1 m feather ramp
+        // blends sand into the level's grass (vanilla's coastline mask system).
         mmap[j] = uint8_t(mask_mix);
       }
     }
@@ -872,6 +838,9 @@ Result CoastSand(std::vector<uint8_t>& visual, std::vector<uint8_t>& material, c
   size_t at = 6;
   int changed = 0;
   const double mw = (x1 - x0) / mat_side, md = (z1 - z0) / mat_side;
+  std::vector<uint8_t> out;
+  out.reserve(material.size() + 65536);
+  out.insert(out.end(), material.begin(), material.begin() + 6);
   for (uint32_t k = 0; k < chunks; ++k) {
     if (at + 4 > material.size()) return r.why = "material map cut short", r;
     const uint32_t n = Be32(material.data() + at);
@@ -880,14 +849,14 @@ Result CoastSand(std::vector<uint8_t>& visual, std::vector<uint8_t>& material, c
     const uint8_t* data = material.data() + at;
     const uint8_t* lengths = material.data() + at + n;
     at += size_t(n) + 512;
-    std::vector<uint8_t> out;
+    std::vector<uint8_t> chunk_data, chunk_lengths(512, 0);
     size_t o = 0;
     for (int row = 0; row < 256; ++row) {
       const uint32_t L = uint16_t(lengths[2 * row] << 8 | lengths[2 * row + 1]);
       if (o + L > n) return r.why = "material map row bad", r;
-      uint8_t cells[256], enc[512], new_[256];
-      bool keep[512] = {};
+      uint8_t cells[256], new_[256], enc[512];
       DecodeMatRow(data + o, L, cells);
+      std::memcpy(new_, cells, 256);
       o += L;
       const uint32_t z = (k / across) * 256 + row;
       for (int q = 0; q < 256; ++q) {
@@ -895,35 +864,26 @@ Result CoastSand(std::vector<uint8_t>& visual, std::vector<uint8_t>& material, c
         for (int half = 0; half < 2; ++half) {
           const uint32_t x = x0c + half;
           const double y = height_m(x0 + (x + 0.5) * mw, z0 + (z + 0.5) * md);
-          const int slot = 2 * q + half;
           const int shift = 4 * half;
           const int mat = (cells[q] >> shift) & 15;
           // TerrainMaterialMap IDs (NOT Visual.res layer indices): 2 Grass, 4 Sand, 6 Water, 9 Water_solidground.
           // On new land that still carries Wake's water material, lay Sand near the shore and Grass inland.
-          int want = mat;
-          if ((mat == 6 || mat == 9) && y >= water - 2.5)
-            want = y <= water + 14.0 ? 4 : 2;
-          if (want != mat) {
-            new_[q] = uint8_t((cells[q] & ~(15 << shift)) | (want << shift));
+          if ((mat == 6 || mat == 9) && y >= water - 2.5) {
+            const int want = y <= water + 14.0 ? 4 : 2;
+            new_[q] = uint8_t((new_[q] & ~(15 << shift)) | (want << shift));
             ++changed;
-          } else {
-            new_[q] = cells[q], keep[slot] = true;
           }
         }
       }
-      if (!FitMatRow(new_, L, keep, enc)) {
-        int freq[16] = {};
-        for (int q = 0; q < 256; ++q) ++freq[new_[q] & 15];
-        int best = 6;
-        for (int m = 0; m < 16; ++m) if (freq[m] > freq[best]) best = m;
-        uint8_t all[256];
-        std::memset(all, uint8_t(best), 256);
-        FitMatRow(all, L, keep, enc);
-      }
-      out.insert(out.end(), enc, enc + L);
+      const size_t nrow = EncodeMatRow(new_, enc);
+      chunk_data.insert(chunk_data.end(), enc, enc + nrow);
+      chunk_lengths[2 * row] = uint8_t(nrow >> 8), chunk_lengths[2 * row + 1] = uint8_t(nrow & 0xFF);
     }
-    std::memcpy(material.data() + at - n - 512, out.data(), n);
+    PutBe32(out, uint32_t(chunk_data.size()));
+    out.insert(out.end(), chunk_data.begin(), chunk_data.end());
+    out.insert(out.end(), chunk_lengths.begin(), chunk_lengths.end());
   }
+  material = std::move(out);
   r.ok = true;
   r.layers = "coastal sand: " + std::to_string(base_patches) + " base-sand patches, " +
              std::to_string(changed) + " material cells";

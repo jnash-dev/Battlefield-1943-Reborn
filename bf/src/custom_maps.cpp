@@ -1209,6 +1209,61 @@ bool Build(const Map& m, const fs::path& out) {
     }
     brought += need.size();
   }
+  // Midway's new land needs the Guadalcanal terrain textures and the rock/white-sand textures
+  // from levels-common: Wake's own archive lacks them, so those patches draw black.
+  if (base_folder == "wake_island_s") {
+    lvl::Archive gc, common;
+    if (gc.Load(LevelsDir() / "guadal_canal" / "reduced-level-00.fbrb") &&
+        common.Load(LevelsDir() / "levels-common-00.fbrb")) {
+      auto find_out = [&](const std::string& n) -> OutEntry* {
+        const std::string low = Lower(n);
+        for (OutEntry& e : entries) if (Lower(e.name) == low) return &e;
+        return nullptr;
+      };
+      size_t added = 0, swapped = 0;
+      for (const Entry& e : gc.entries) {
+        if (e.type != "XenonTexture" || Lower(e.name).rfind("terrains/guadal_canal/textures/", 0) != 0) continue;
+        if (!find_out(e.name)) entries.push_back({e.name, e.type, gc.Bytes(e)}), ++added;
+      }
+      const std::pair<const char*, const char*> swaps[] = {
+          {"Terrains/Wake_island_s/Textures/WI_gravel_mud_01_C.res", "Terrains/Guadal_Canal/Textures/GC_gravel_mud_01_C.res"},
+          {"Terrains/Wake_island_s/Textures/WI_gravel_mud_01_N.res", "Terrains/Guadal_Canal/Textures/GC_gravel_mud_01_N.res"},
+          {"Terrains/Wake_island_s/Textures/WI_grass_leaf_01_C.res", "Terrains/Guadal_Canal/Textures/GC_grass_leaf_01_C.res"},
+          {"Terrains/Wake_island_s/Textures/WI_gravel_hard_01_C.res", "Terrains/Guadal_Canal/Textures/GC_gravel_hard_01_C.res"},
+          {"Terrains/Wake_island_s/Textures/WI_gravel_hard_01_N.res", "Terrains/Guadal_Canal/Textures/GC_gravel_hard_01_N.res"},
+          {"Terrains/Wake_island_s/Textures/WI_Sand_dune_01_N.res", "Terrains/Guadal_Canal/Textures/GC_Sand_dune_01_N.res"},
+      };
+      for (const auto& [w, g] : swaps) {
+        OutEntry* we = find_out(w);
+        const Entry* ge = gc.Find(g);
+        if (we && ge && we->bytes.size() == ge->size) we->bytes = gc.Bytes(*ge), ++swapped;
+      }
+      // Midway's own BF1942 terrain textures (grass, gravel, road, concrete) shipped beside
+      // the .bfmap in maps/midr_textures/: restore them over Wake's terrain textures.
+      const std::pair<const char*, const char*> midway[] = {
+          {"Terrains/Wake_island_s/Textures/WI_grass_leaf_01_C.res", "WI_grass_leaf_01_C.res"},
+          {"Terrains/Wake_island_s/Textures/WI_gravel_hard_01_C.res", "WI_gravel_hard_01_C.res"},
+          {"Textures/Terrain/Gravel/gravel_optimized.res", "gravel_optimized.res"},
+          {"Textures/Terrain/Roads/dirt_road_01.res", "dirt_road_01.res"},
+          {"Textures/Terrain/Tarmac/Concrete_01_RGB.res", "Concrete_01_RGB.res"},
+      };
+      for (const auto& [dst, file] : midway) {
+        std::ifstream in(g_exe_dir / "maps" / "midr_textures" / file, std::ios::binary);
+        if (!in) continue;
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        OutEntry* e = find_out(dst);
+        if (e && !bytes.empty() && e->bytes.size() == bytes.size()) e->bytes = std::move(bytes), ++swapped;
+      }
+      for (const char* n : {"Terrains/Wake_island_s/Textures/WI_rock_harsh_01_C.res",
+                            "Terrains/Wake_island_s/Textures/WI_rock_harsh_01_N.res",
+                            "Terrains/Wake_island_s/Textures/WI_sand_white_01_C.res",
+                            "Terrains/Wake_island_s/Textures/WI_sand_white_01_N.res"}) {
+        const Entry* e = common.Find(n);
+        if (e && !find_out(e->name)) entries.push_back({e->name, e->type, common.Bytes(*e)}), ++added;
+      }
+      REXLOG_INFO("BF custom maps: {}: Midway terrain textures: {} added, {} swapped", m.id, added, swapped);
+    }
+  }
   if (!WriteArchive(out, entries)) {
     REXLOG_ERROR("BF custom maps: {} could not be written", out.string());
     return false;
