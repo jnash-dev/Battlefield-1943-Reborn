@@ -762,18 +762,47 @@ void DecodeMatRow(const uint8_t* q, size_t n, uint8_t out[256]) {
   }
   while (w < 256) out[w++] = 0;
 }
-// Canonical (minimal) run encoding of 256 material cells; vanilla rows use it exactly.
-size_t EncodeMatRow(const uint8_t row[256], uint8_t out[512]) {
-  size_t o = 0;
+size_t MinMatRowBytes(const uint8_t row[256]) {
+  size_t n = 0;
   for (int i = 0; i < 256;) {
     int j = i + 1;
     while (j < 256 && row[j] == row[i]) ++j;
-    const int L = j - i;
-    out[o++] = row[i];
-    if (L >= 2) out[o++] = row[i], out[o++] = uint8_t((L - 1) & 0xFF);
+    n += j - i >= 2 ? 3 : 1;
     i = j;
   }
-  return o;
+  return n;
+}
+// Encode 256 material cells into exactly `target` bytes (the original row's length) by
+// splitting runs. Never pad with 0x00: that byte decodes as material 0 (black tiles).
+bool EncodeMatRowExact(const uint8_t row[256], uint8_t out[512], size_t target) {
+  struct Run { uint8_t v; int len; };
+  Run runs[256];
+  int nr = 0;
+  for (int i = 0; i < 256;) {
+    int j = i + 1;
+    while (j < 256 && row[j] == row[i]) ++j;
+    runs[nr++] = {row[i], j - i}, i = j;
+  }
+  size_t bytes = 0;
+  for (int i = 0; i < nr; ++i) bytes += runs[i].len >= 2 ? 3 : 1;
+  if (bytes > target) return false;
+  while (bytes < target) {
+    int best = -1;
+    for (int i = 0; i < nr; ++i)
+      if (runs[i].len >= 3 && (best < 0 || runs[i].len > runs[best].len)) best = i;
+    if (best < 0) return false;
+    const Run tail = {runs[best].v, 1};
+    --runs[best].len;
+    for (int i = nr; i > best + 1; --i) runs[i] = runs[i - 1];
+    runs[best + 1] = tail;
+    ++nr, ++bytes;
+  }
+  size_t o = 0;
+  for (int i = 0; i < nr; ++i) {
+    out[o++] = runs[i].v;
+    if (runs[i].len >= 2) out[o++] = runs[i].v, out[o++] = uint8_t((runs[i].len - 1) & 0xFF);
+  }
+  return o == target;
 }
 
 }  // namespace
@@ -838,26 +867,25 @@ Result CoastSand(std::vector<uint8_t>& visual, std::vector<uint8_t>& material, c
   size_t at = 6;
   int changed = 0;
   const double mw = (x1 - x0) / mat_side, md = (z1 - z0) / mat_side;
-  std::vector<uint8_t> out;
-  out.reserve(material.size() + 65536);
-  out.insert(out.end(), material.begin(), material.begin() + 6);
+  // The game expects the MaterialMap resource at its original length, so each row's
+  // encoded length is kept fixed (the row-length table in the chunk stays untouched).
   for (uint32_t k = 0; k < chunks; ++k) {
     if (at + 4 > material.size()) return r.why = "material map cut short", r;
     const uint32_t n = Be32(material.data() + at);
     at += 4;
     if (at + size_t(n) + 512 > material.size()) return r.why = "material map cut short", r;
-    const uint8_t* data = material.data() + at;
+    uint8_t* data = material.data() + at;
     const uint8_t* lengths = material.data() + at + n;
     at += size_t(n) + 512;
-    std::vector<uint8_t> chunk_data, chunk_lengths(512, 0);
     size_t o = 0;
     for (int row = 0; row < 256; ++row) {
       const uint32_t L = uint16_t(lengths[2 * row] << 8 | lengths[2 * row + 1]);
       if (o + L > n) return r.why = "material map row bad", r;
       uint8_t cells[256], new_[256], enc[512];
+      struct Edit { int q; double prio; uint8_t value; };
+      std::vector<Edit> edits;
       DecodeMatRow(data + o, L, cells);
       std::memcpy(new_, cells, 256);
-      o += L;
       const uint32_t z = (k / across) * 256 + row;
       for (int q = 0; q < 256; ++q) {
         const uint32_t x0c = (k % across) * 512 + 2 * q;
@@ -870,20 +898,22 @@ Result CoastSand(std::vector<uint8_t>& visual, std::vector<uint8_t>& material, c
           // On new land that still carries Wake's water material, lay Sand near the shore and Grass inland.
           if ((mat == 6 || mat == 9) && y >= water - 2.5) {
             const int want = y <= water + 14.0 ? 4 : 2;
-            new_[q] = uint8_t((new_[q] & ~(15 << shift)) | (want << shift));
-            ++changed;
+            edits.push_back({q, std::abs(y - water), uint8_t((cells[q] & ~(15 << shift)) | (want << shift))});
           }
         }
       }
-      const size_t nrow = EncodeMatRow(new_, enc);
-      chunk_data.insert(chunk_data.end(), enc, enc + nrow);
-      chunk_lengths[2 * row] = uint8_t(nrow >> 8), chunk_lengths[2 * row + 1] = uint8_t(nrow & 0xFF);
+      std::sort(edits.begin(), edits.end(), [](const Edit& a, const Edit& b) { return a.prio < b.prio; });
+      for (const Edit& e : edits) {
+        const uint8_t old = new_[e.q];
+        if (old == e.value) continue;
+        new_[e.q] = e.value;
+        if (MinMatRowBytes(new_) > L) new_[e.q] = old;
+        else ++changed;
+      }
+      if (EncodeMatRowExact(new_, enc, L)) std::memcpy(data + o, enc, L);
+      o += L;
     }
-    PutBe32(out, uint32_t(chunk_data.size()));
-    out.insert(out.end(), chunk_data.begin(), chunk_data.end());
-    out.insert(out.end(), chunk_lengths.begin(), chunk_lengths.end());
   }
-  material = std::move(out);
   r.ok = true;
   r.layers = "coastal sand: " + std::to_string(base_patches) + " base-sand patches, " +
              std::to_string(changed) + " material cells";
