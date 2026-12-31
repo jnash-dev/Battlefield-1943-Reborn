@@ -852,9 +852,13 @@ Result CoastSand(std::vector<uint8_t>& visual, std::vector<uint8_t>& material, c
     for (int px = 0; px < kSide; ++px) {
       const double y = height_m(x0 + (px + 0.5) * bw, z0 + (pz + 0.5) * bd);
       const int j = pz * kSide + px;
-      if (y >= water - 2.5 && y <= water + 12.0) {
+      if (y >= water - 2.5 && y <= water + 1.0) {
+        // Only at the waterline (no grass to feather into, and masks stop ~110 m from the
+        // camera) use a sand-base mix so the beach is sand at every distance.
         mmap[j] = uint8_t(base_mix), ++base_patches;
-      } else if (y > water + 12.0 && y <= water + 34.0 && SlotOf(mx, mmap[j], kSand) >= 0) {
+      } else if (y > water + 1.0 && y <= water + 40.0 && SlotOf(mx, mmap[j], kSand) >= 0) {
+        // Inland from the shore: a sand-masked mix, so the paint dabs' feathered mask
+        // blends sand into the level's grass at 1 m resolution (vanilla's coastline system).
         mmap[j] = uint8_t(mask_mix);
       }
     }
@@ -893,8 +897,14 @@ Result CoastSand(std::vector<uint8_t>& visual, std::vector<uint8_t>& material, c
           const double y = height_m(x0 + (x + 0.5) * mw, z0 + (z + 0.5) * md);
           const int slot = 2 * q + half;
           const int shift = 4 * half;
-          if (y >= water - 2.5 && y <= water + 60.0 && ((cells[q] >> shift) & 15) != kSand) {
-            new_[q] = uint8_t((cells[q] & ~(15 << shift)) | (kSand << shift));
+          const int mat = (cells[q] >> shift) & 15;
+          // TerrainMaterialMap IDs (NOT Visual.res layer indices): 2 Grass, 4 Sand, 6 Water, 9 Water_solidground.
+          // On new land that still carries Wake's water material, lay Sand near the shore and Grass inland.
+          int want = mat;
+          if ((mat == 6 || mat == 9) && y >= water - 2.5)
+            want = y <= water + 14.0 ? 4 : 2;
+          if (want != mat) {
+            new_[q] = uint8_t((cells[q] & ~(15 << shift)) | (want << shift));
             ++changed;
           } else {
             new_[q] = cells[q], keep[slot] = true;
@@ -902,8 +912,12 @@ Result CoastSand(std::vector<uint8_t>& visual, std::vector<uint8_t>& material, c
         }
       }
       if (!FitMatRow(new_, L, keep, enc)) {
+        int freq[16] = {};
+        for (int q = 0; q < 256; ++q) ++freq[new_[q] & 15];
+        int best = 6;
+        for (int m = 0; m < 16; ++m) if (freq[m] > freq[best]) best = m;
         uint8_t all[256];
-        std::memset(all, kSand, 256);
+        std::memset(all, uint8_t(best), 256);
         FitMatRow(all, L, keep, enc);
       }
       out.insert(out.end(), enc, enc + L);
