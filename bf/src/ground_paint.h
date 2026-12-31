@@ -44,6 +44,15 @@ struct Result {
 Result Paint(std::vector<uint8_t>& atlas, std::vector<uint8_t>& visual, const std::vector<maps::GroundPaint>& paint,
              double x0, double z0, double x1, double z1, const std::string& base_level = std::string());
 
+// Coastal sand for custom maps: the game's mask tiles are drawn only within ~110 m of the
+// camera, so the near shore gets a sand-base mix (visible at any distance) and the outer
+// feather band keeps a sand-masked mix, and the material map's coastal cells are set to Sand
+// (the game grows undergrowth / builds its dynamic mask from Grass and Water cells).
+// `h` is the built heightmap (side x side u16), `water` the level's water height in metres.
+Result CoastSand(std::vector<uint8_t>& visual, std::vector<uint8_t>& material, const std::vector<uint16_t>& h,
+                 int side, double x0, double z0, double x1, double z1, double gy0, double gy1, double water,
+                 const std::string& base_level = std::string());
+
 // Trails as road decals: the masks are drawn only near the camera (about 110 m); the levels' own roads seen from
 // afar are decals. Visual.res starts with them: a word, the record count, then records (shader, its Z only shader, ug
 // mask: three names ending in 0, then first index, triangle count, box min x y z, max x y z, a word), the vertex

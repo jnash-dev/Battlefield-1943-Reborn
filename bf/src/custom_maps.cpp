@@ -1470,6 +1470,22 @@ bool BuildTerrain(const Map& m, const fs::path& out) {
                               m.paint.size(), r.blocks, r.layers, r.patches_without, r.skipped,
                               r.merged, r.grown ? std::string(", the atlas made full height") : std::string());
       }
+      // Coastal sand: sand-base mix near the shore (visible beyond the mask draw distance),
+      // masked feather band inland, and Sand material cells so undergrowth / the dynamic mask
+      // are not gated to the base level's footprint.
+      if (ground_h.size() == size_t(2048) * 2048 && !std::isnan(water)) {
+        std::vector<uint8_t>* mat = nullptr;
+        for (OutEntry& e : entries)
+          if (Lower(e.name).size() > 15 && Lower(e.name).compare(Lower(e.name).size() - 15, 15, "materialmap.res") == 0)
+            mat = &e.bytes;
+        if (mat) {
+          const std::vector<uint8_t> m0 = *mat, v0 = *visual;
+          const ground_paint::Result cr = ground_paint::CoastSand(*visual, *mat, ground_h, 2048, box[0], box[1],
+                                                                  box[2], box[3], gy0, gy1, water, m.base);
+          if (cr.ok) painted += ", " + cr.layers;
+          else *visual = v0, *mat = m0;
+        }
+      }
       // Dirt trails also as the level's road decals (the masks are drawn only near the camera).
       if (ground_h.size() == size_t(2048) * 2048) {
         auto ground = [&](double x, double z) {
